@@ -1,77 +1,79 @@
 ---
 name: project-overview
-description: ETerminal 的定位、技术栈、运行方式、架构与已知限制
+description: ETerminal 的定位、Rust 技术栈、运行方式、架构与已知限制
 type: project
-updated: 2026-11-25
+updated: 2026-12-02
 ---
 
 # ETerminal
 
 ## 是什么
 
-一个把终端做成桌面工作台的 Windows 应用：真实 ConPTY 终端、WebGL2 光学液态玻璃工具栏、8 套主题、可收起会话侧栏，以及把 Claude Code 等 AI CLI 的终端输出转成文档的 AI 阅读器。
+一个原生 Rust 桌面终端：真实 PTY、多标签、回滚、选区/复制粘贴、搜索、10 套主题和可持久化设置。渲染使用 `winit + wgpu + glyphon`，不依赖 Electron/Node/WebView。旧的 Electron 实现保留在 tag `electron-legacy`。
 
 ## 技术栈与命令
 
-- 运行时：Electron 45（Chromium + Node 22）+ 原生 ConPTY
-- 渲染：xterm.js 6 + WebGL addon；顶层 UI 为 vanilla TypeScript，无 React 运行时
-- 玻璃：自维护的 `liquid-glass-optics` shader core（Snell、RGB 色散、Fresnel、极光背景）
-- 解析：自研终端缓冲区解析器；marked + highlight.js + DOMPurify 渲染 AI Markdown
-- 原生 PTY：`@lydell/node-pty`（N-API 预编译，Electron 可直接加载）
-- 运行：`npm run dev`（Vite 5273 + Electron）、`npm run build && npm start`
-- 测试：`npm test`（Node 22 strip-types，解析器 12/12）
-- 打包：`npm run dist` → `release/ETerminal-0.1.0-x64.exe`（NSIS，未签名）
-- 图标：`npm run icon`（Electron 离屏渲染生成 PNG/ICO）
+- 语言/运行时：Rust 1.100（edition 2024），单进程，无 GC
+- 窗口/输入：`winit` 0.30
+- GPU：`wgpu` 30（Metal / DX12 / Vulkan）
+- 文本：`glyphon` 0.12 + `cosmic-text` 0.19（系统字体 + fallback）
+- PTY：`portable-pty` 0.9（Windows ConPTY）
+- 终端状态：`vt100` 0.18（基于 `vte`）
+- 剪贴板：`arboard` 3.7
+- 配置：`serde` + `serde_json` + `dirs`
+- 运行：`cargo run --release`
+- 测试：`cargo test`（当前 6 个：搜索列映射、OSC 7 解码/分片、xterm 256 色立方体、主题 JSON 往返）
+- 打包：尚未配置；当前产物是 `target/release/eterminal`（约 6.8 MB，stripped）
 
 ## 目录地图
 
-- `electron/main.cjs` — 窗口、IPC、PTY 生命周期、shell 检测、OSC 7 integration、打包/截图
-- `electron/preload.cjs` — contextBridge 最小 API
-- `src/main.ts` — 应用编排、工作台接线、快捷键、AI 轮询、命令面板、路径胶囊
-- `src/terminal/manager.ts` — xterm 实例、标签、PTY 输出、cwd/分支、IME 锚点
-- `src/terminal/theme.ts` — xterm ANSI 调色板与终端表面
-- `src/ai/parser.ts` — 从终端缓冲区提取 Claude Code 对话、工具调用、表格、代码
-- `src/ai/markdown.ts` — Markdown 安全渲染、代码高亮、表格/链接增强
-- `src/commands.ts` — 常用命令 localStorage 存储与预置命令
-- `src/themes.ts` — 8 套主题定义 + 终端/AI 表面色
-- `src/liquid-glass/` — WebGL2 玻璃 renderer/registry/shaders/vanilla API
-- `src/workbench.css` — 工具栏、标签栏、路径胶囊、侧栏、浮层
-- `src/styles.css` — 设计 tokens、AI 阅读器、终端、通用浮层
-- `docs/` — README 预览图
-- `tests/parser.test.mts` — 终端 AI 解析与表格单测
+- `src/main.rs` — winit 事件循环、App 状态、标签管理、快捷键、鼠标、剪贴板、配置保存、`--bench`/`--fill`
+- `src/pty.rs` — PTY 启动、读取线程、resize、退出清理、`UserEvent`
+- `src/session.rs` — 单标签：vt100 Parser、OSC 2 标题回调、OSC 7 扫描、回滚偏移、选区、搜索、复制文本
+- `src/renderer.rs` — wgpu surface/矩形管线、glyphon 行缓冲与 UI 文本、光标/选区/搜索/滚动条
+- `src/ui.rs` — 工具栏、标签栏、状态栏、搜索框、设置页布局与命中测试
+- `src/shell.rs` — profile 检测、OSC 7 扫描/解码、git 分支、`~` 路径显示
+- `src/theme.rs` — 10 套主题（含系统深/浅）、终端调色板、UI 表面色
+- `src/config.rs` — JSON 配置读写与范围约束
+- `src/rect.wgsl` — 纯色矩形 shader（NDC 顶点 + alpha blend）
+- `Cargo.toml` / `Cargo.lock` — 依赖与锁定
+- `measure.ps1` — Windows 工作集/子进程测量脚本
+- `scripts/make-macos-app.sh` — 生成最小 macOS `.app` bundle（不提交二进制）
+- `build/` — 旧图标资源，尚未接入 Rust 打包
 
 ## 架构与数据流
 
-1. `main` 进程按 profile 启动 `node-pty`（Windows 使用 ConPTY），shell integration 向 profile 注入 OSC 7。
-2. PTY 数据经 IPC 到 renderer，`TerminalManager.handleData` 直接写入 xterm；URL/OSC 7 解析由 xterm parser 完成。
-3. 键盘/IME → xterm textarea → `onData` → IPC → PTY。Windows IME 锚点由 manager 私有 API + 实际 rect 校正。
-4. 单 canvas 玻璃在 UI 后面；只有工具栏两组胶囊是常驻玻璃，终端/AI 面板为平面。
-5. AI Reader 定时读取当前标签的 xterm buffer，解析为对话/表格/代码，再渲染成 Markdown；只读，不影响输入。
-6. 设置、常用命令、主题表面色均保存在 renderer 的 localStorage；窗口 bounds 在 main 的 userData JSON。
+1. `App::resumed` 创建窗口与 `Renderer`，计算首次网格，创建第一个 `Session`。
+2. `Session` 为每个标签创建独立 PTY 和 `vt100::Parser`；PTY 读取线程把字节经 `mpsc` 发送并以 `UserEvent::Wake` 唤醒 winit。
+3. `App::redraw` 先 drain 所有标签通道并 `feed` 解析器，再构建 `UiFrame`，最后调用 `Renderer::render`。
+4. `vt100` 提供可见屏幕与回滚偏移；回滚浏览用 `Screen::set_scrollback`，搜索会临时遍历回滚偏移并在结束后恢复。
+5. 选区保存在视口坐标；滚轮/新输出会清除选区，避免复制到错位文本。
+6. `Renderer` 用矩形顶点绘制所有背景/面板/选区/高亮/光标，用 glyphon 绘制终端行与 UI 文本；设置页打开时跳过终端文字。
+7. 配置变更即时应用并写 JSON；窗口尺寸在关闭时保存。
 
 ## 约定与坑
 
-- **终端画布必须不透明**：xterm `allowTransparency: false`；半透明 WebGL 背景会造成快速输入/删除残影。
-- **不要给标题栏/shell 区域加覆盖整层的 `::after` 拖拽层**：Electron 会把按钮点击吞成窗口拖动。按钮和子节点需 `no-drag`。
-- PTY 输出不要额外做 rAF 合批，直接写入 xterm 写队列，避免输入回显延迟。
-- Windows IME 候选框依赖隐藏 textarea 的屏幕锚点；组合输入开始前要 `scrollToBottom` 并按真实 rect 重算位置。
-- 开发端口固定 5273，避免与其他 Vite 项目冲突；截图模式使用独立临时 userData，避免碰到正在运行的实例。
-- 主题切换不能改变布局几何；深色主题的终端底色保持足够深以保证对比度。
-- 常用命令的预置 `claude --dangerously-skip-permissions` 只保存，不自动执行，并带危险标记。
+- **终端行文本使用 rich text spans**：按 (fg,bold,italic) 合并，尾部空格裁掉，避免逐 cell 建 TextArea。
+- **回滚是惰性分配**：`vt100` 每 cell 32 B，约 1.85 KB/行（127 列）；空跑时调大 scrollback 不占内存。
+- **搜索映射要考虑宽字符**：`search_line` 记录每个字符的起始 cell 列与宽度；CJK 占 2 列。
+- **UI 全部物理像素**：布局以 `scale` 乘逻辑尺寸；glyphon 的 TextArea 坐标也是物理像素。
+- **设置页不渲染终端文字**：避免 glyphon 单 pass 下覆盖层与终端文字互相穿透；搜索框放在标签栏，不覆盖终端。
+- **winit 0.30**：`Window::set_cursor`、`ApplicationHandler`、`CurrentSurfaceTexture` 是当前 API。
+- **Windows ConPTY**：每个会话会额外拉起 `conhost.exe`，不计入应用自身 RSS。
+- **Shell integration 未注入**：只有 shell 主动发 OSC 7 时 cwd 才更新；PowerShell/Git Bash 的 prompt 钩子尚未实现。
 
 ## 关键入口
 
-- `src/main.ts` — `applySettings`、`runDemo`、`openThemePopover`、`openSnippetsPopover`
-- `src/terminal/manager.ts` — `createTab`、`syncImeAnchor`、`pinImeAnchorToCursor`
-- `src/ai/parser.ts` — `parseTerminalOutput`、`extractBoxTables`
-- `src/liquid-glass/renderer.ts` — 两 pass 玻璃、帧率/像素预算、`setMotion`
-- `electron/main.cjs` — `buildProfiles`、`powershellBootstrap`、`writeBashIntegration`
+- `src/main.rs` — `App::redraw`、`new_tab_with_grid`、`handle_key`、`handle_mouse`、`build_ui`、`save_config`
+- `src/session.rs` — `Session::feed`、`Session::search`、`Session::selection_text`、`Session::scroll`
+- `src/renderer.rs` — `Renderer::render`、`update_row_buffers`、`collect_cell_background`
+- `src/ui.rs` — `ui::build`、`build_settings`
+- `src/shell.rs` — `profiles`、`Osc7Scanner::scan`、`git_branch`
 
 ## 已知限制
 
-- 主要在 Windows 11 验证；macOS/Linux shell 检测未实现。
-- cmd/WSL 的实时 cwd 同步未接入（PowerShell / Git Bash 已接入）。
-- AI 解析是启发式；alternate-screen TUI、极端 ANSI 重绘可能读不到完整历史。
-- IME 锚点修复依赖 xterm 私有 API（有 try/catch）；仍需真实用户输入法回归。
-- 极光“动效关闭”只是冻结时间，渲染循环仍运行；尚无完全停帧的性能模式。
-- 安装包未签名，Windows SmartScreen 可能提示。
+- 玻璃背景与 AI 阅读器尚未迁移。
+- 无自定义标题栏、链接打开、bracketed paste、滚动条拖拽、标签重命名/排序、命令面板、常用命令。
+- 字体族不可配置；CJK 受系统 fallback 影响。
+- Windows 代码路径未在真实 Windows 上回归。
+- 尚未做代码签名、安装包、自动更新、CI。
